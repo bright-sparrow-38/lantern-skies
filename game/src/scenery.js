@@ -227,6 +227,293 @@ LS.drawSea = function (ctx, course, worldX, t) {
   }
 };
 
+/* ---------------- chase view ----------------
+   The camera rides behind and above the aircraft. World coordinates stay
+   the ones the flight model flies (worldX forward, y altitude, lateral
+   offset from the centreline); the projector turns a point at distance dz
+   ahead into screen space, so rings, hazards and terrain all shrink
+   toward the vanishing point exactly as the pilot meets them. */
+LS.CHASE_F = 520;   // focal length of the chase camera, in world pixels
+LS.CHASE_K = 1.6;   // world-to-screen magnification at dz = 0
+
+LS.makeChaseCam = function (runY, sway) {
+  /* The camera follows altitude only part-way, so climbing lifts the
+     aircraft on screen and diving drops it, while the horizon and the
+     harbour slide the other way. */
+  const py = Math.max(402, Math.min(624, 520 + (runY - 398) * 0.42));
+  const cam = {
+    px: 640 + (sway || 0),
+    py: py,
+    horizon: py - 190,
+    runY: runY,
+    sway: sway || 0
+  };
+  cam.project = function (lat, worldY, dz) {
+    const scale = LS.CHASE_F / (LS.CHASE_F + Math.max(dz, -240));
+    return {
+      x: 640 + lat * scale * LS.CHASE_K - cam.sway * 0.6 * (1 - scale),
+      /* The vanishing point sits well above the aircraft, so a ring on
+         the flight line ahead reads over the fuselage, not behind it. */
+      y: py + (worldY - runY) * scale * LS.CHASE_K - (1 - scale) * 190,
+      scale: scale,
+      s: scale * LS.CHASE_K
+    };
+  };
+  return cam;
+};
+
+/* Sky, harbour, town banks and the lantern-lit runway pier, all flowing
+   past the chase camera as worldX advances. */
+LS.drawChaseWorld = function (ctx, course, worldX, t, cam) {
+  const horizon = cam.horizon;
+  const grad = ctx.createLinearGradient(0, 0, 0, horizon + 60);
+  grad.addColorStop(0, course.sky[0]);
+  grad.addColorStop(0.6, course.sky[1]);
+  grad.addColorStop(1, course.sky[2]);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, LS.W, horizon + 60);
+
+  /* Sun parked over the harbour mouth, off the flight line. */
+  const sunX = 1046, sunY = Math.max(196, horizon - 158);
+  const halo = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 170);
+  halo.addColorStop(0, 'rgba(255,214,90,0.85)');
+  halo.addColorStop(1, 'rgba(255,214,90,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(sunX - 170, sunY - 170, 340, 340);
+  ctx.fillStyle = course.sun;
+  ctx.beginPath(); ctx.arc(sunX, sunY, 46, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath(); ctx.arc(sunX - 14, sunY - 14, 16, 0, Math.PI * 2); ctx.fill();
+
+  /* Clouds drifting down the flight line at their own slow pace. */
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  for (let i = 0; i < 9; i++) {
+    const dz = ((i * 940 - worldX * 0.32) % 5400 + 5400) % 5400 + 260;
+    const lat = ((i * 613) % 1700) - 850;
+    const p = cam.project(lat, 168 + (i % 3) * 48, dz);
+    if (p.y > horizon - 6) continue;
+    const w = 165 * p.s;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, w, w * 0.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x - w * 0.55, p.y + w * 0.1, w * 0.6, w * 0.23, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x + w * 0.58, p.y + w * 0.08, w * 0.66, w * 0.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* Distant ridge and town skyline silhouettes on the horizon. */
+  ctx.fillStyle = course.hill;
+  ctx.globalAlpha = 0.6;
+  ctx.beginPath();
+  ctx.moveTo(0, horizon + 4);
+  for (let x = 0; x <= LS.W; x += 40) {
+    const wx = x + worldX * 0.05;
+    ctx.lineTo(x, horizon - 26 - Math.abs(Math.sin(wx * 0.004)) * 74
+      - Math.sin(wx * 0.013) * 12);
+  }
+  ctx.lineTo(LS.W, horizon + 4);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  /* Harbour water from the horizon to the bottom of the frame. */
+  const seaGrad = ctx.createLinearGradient(0, horizon, 0, LS.H);
+  seaGrad.addColorStop(0, course.sea);
+  seaGrad.addColorStop(1, course.seaDeep);
+  ctx.fillStyle = seaGrad;
+  ctx.fillRect(0, horizon, LS.W, LS.H - horizon);
+
+  const seg = 260;
+  const offset = worldX % seg;
+  const segBase = Math.floor(worldX / seg);
+
+  /* Moving water bands: the speed cue under the aircraft. */
+  for (let i = 0; i < 15; i++) {
+    const dz = i * seg - offset + 30;
+    const y1 = cam.project(0, LS.SEA_Y, dz).y;
+    const y2 = cam.project(0, LS.SEA_Y, dz + seg).y;
+    if (y1 > LS.H || y2 < horizon) continue;
+    if ((segBase + i) % 2 === 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      ctx.fillRect(0, y2, LS.W, Math.max(1, y1 - y2));
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = Math.max(1, 3 * cam.project(0, LS.SEA_Y, dz).scale);
+    ctx.beginPath(); ctx.moveTo(0, y1); ctx.lineTo(LS.W, y1); ctx.stroke();
+  }
+
+  /* Town bank on the left, green bank on the right, harbour water
+     between them and the runway pier. */
+  [-1, 1].forEach(function (side) {
+    ctx.fillStyle = side < 0 ? '#f2d8a7' : course.hill;
+    ctx.beginPath();
+    for (let i = 14; i >= 0; i--) {
+      const dz = i * seg - offset + 30;
+      const p = cam.project(side * 520, LS.SEA_Y, dz);
+      if (i === 14) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    const near = cam.project(side * 520, LS.SEA_Y, -offset + 30);
+    ctx.lineTo(side < 0 ? -60 : LS.W + 60, near.y + 320);
+    ctx.lineTo(side < 0 ? -60 : LS.W + 60, horizon);
+    ctx.closePath(); ctx.fill();
+    /* Foam line where the bank meets the water. */
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const dz = i * seg - offset + 30;
+      const p = cam.project(side * 520, LS.SEA_Y, dz);
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    /* Field stripes across the bank, rushing past with the segments. */
+    ctx.strokeStyle = side < 0 ? 'rgba(190,140,70,0.5)' : 'rgba(20,80,40,0.45)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 15; i++) {
+      const dz = i * seg - offset + 30;
+      const a = cam.project(side * 520, LS.SEA_Y, dz);
+      const b = cam.project(side * 1500, LS.SEA_Y, dz);
+      if (a.y > LS.H + 30 || a.y < horizon) continue;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  });
+
+  /* The runway pier down the centreline: asphalt, dashes, edge lanterns. */
+  ctx.fillStyle = '#264653';
+  ctx.beginPath();
+  for (let i = 14; i >= 0; i--) {
+    const dz = i * seg - offset + 30;
+    const p = cam.project(-152, LS.SEA_Y, dz);
+    if (i === 14) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+  }
+  for (let i = 0; i <= 14; i++) {
+    const dz = i * seg - offset + 30;
+    const p = cam.project(152, LS.SEA_Y, dz);
+    ctx.lineTo(p.x, p.y);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,214,102,0.8)';
+  ctx.lineWidth = 3;
+  [-152, 152].forEach(function (lat) {
+    ctx.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const dz = i * seg - offset + 30;
+      const p = cam.project(lat, LS.SEA_Y, dz);
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+  });
+  /* Centreline dashes rushing under the aircraft. */
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  for (let i = 0; i < 15; i++) {
+    const dz = i * seg - offset + 30;
+    const a = cam.project(-13, LS.SEA_Y, dz);
+    const b = cam.project(13, LS.SEA_Y, dz);
+    const c = cam.project(13, LS.SEA_Y, dz + 118);
+    const d = cam.project(-13, LS.SEA_Y, dz + 118);
+    if (a.y > LS.H + 40) continue;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* Segment furniture, far to near: houses, trees, boats, lantern posts. */
+  const roofs = ['#e4572e', '#c9184a', '#f2a03d', '#2a9d8f', '#5a189a', '#e76f51'];
+  for (let i = 14; i >= 0; i--) {
+    const dz = i * seg - offset + 30;
+    if (dz < -60) continue;
+    const rand = LS.mulberry32((segBase + i) * 7919 + 13);
+    const p0 = cam.project(0, LS.SEA_Y, dz);
+    if (p0.scale < 0.1) continue;
+
+    /* Festival houses on the left bank, two to a segment. */
+    if (dz > 90) {
+      for (let hIdx = 0; hIdx < 2; hIdx++) {
+        const houseLat = -(600 + rand() * 420);
+        const hp = cam.project(houseLat, LS.SEA_Y, dz + hIdx * 140 + rand() * 80);
+        const hw = 128 * hp.s, hh = (92 + rand() * 60) * hp.s;
+        if (hp.x < -hw || hp.x > LS.W) continue;
+        ctx.fillStyle = rand() > 0.5 ? '#fff7e8' : '#ffe8d6';
+        ctx.fillRect(hp.x - hw / 2, hp.y - hh, hw, hh);
+        ctx.fillStyle = roofs[Math.floor(rand() * roofs.length)];
+        ctx.beginPath();
+        ctx.moveTo(hp.x - hw * 0.58, hp.y - hh);
+        ctx.lineTo(hp.x, hp.y - hh - hw * 0.42);
+        ctx.lineTo(hp.x + hw * 0.58, hp.y - hh);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#ffd60a';
+        const win = Math.max(2, hw * 0.13);
+        ctx.fillRect(hp.x - hw * 0.3, hp.y - hh * 0.68, win, win * 1.3);
+        ctx.fillRect(hp.x + hw * 0.14, hp.y - hh * 0.68, win, win * 1.3);
+        ctx.fillRect(hp.x - hw * 0.08, hp.y - hh * 0.34, win, win * 1.3);
+      }
+    }
+
+    /* Trees on the right bank. */
+    const tp = cam.project(640 + rand() * 420, LS.SEA_Y, dz + 90 + rand() * 140);
+    const tr = 52 * tp.s;
+    if (tp.x < LS.W + tr) {
+      ctx.strokeStyle = '#5a3a1a';
+      ctx.lineWidth = Math.max(1.5, 7 * tp.s);
+      ctx.beginPath(); ctx.moveTo(tp.x, tp.y); ctx.lineTo(tp.x, tp.y - tr * 0.9); ctx.stroke();
+      ctx.fillStyle = '#2d6a4f';
+      ctx.beginPath();
+      ctx.arc(tp.x, tp.y - tr * 1.25, tr, 0, Math.PI * 2);
+      ctx.arc(tp.x - tr * 0.6, tp.y - tr * 0.85, tr * 0.66, 0, Math.PI * 2);
+      ctx.arc(tp.x + tr * 0.6, tp.y - tr * 0.85, tr * 0.66, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    /* A festival boat in the channel, alternating sides. */
+    if ((segBase + i) % 3 === 0) {
+      const side = (segBase + i) % 2 === 0 ? -1 : 1;
+      const bp = cam.project(side * 248, LS.SEA_Y, dz + 90);
+      const bw = 104 * bp.s;
+      if (bw > 9) {
+        ctx.fillStyle = roofs[(segBase + i) % roofs.length];
+        ctx.beginPath();
+        ctx.moveTo(bp.x - bw / 2, bp.y); ctx.lineTo(bp.x + bw / 2, bp.y);
+        ctx.lineTo(bp.x + bw * 0.32, bp.y + bw * 0.2);
+        ctx.lineTo(bp.x - bw * 0.32, bp.y + bw * 0.2);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#5a3a1a';
+        ctx.lineWidth = Math.max(1.5, 4 * bp.s);
+        ctx.beginPath(); ctx.moveTo(bp.x, bp.y); ctx.lineTo(bp.x, bp.y - bw * 0.62); ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(bp.x + 2, bp.y - bw * 0.6);
+        ctx.lineTo(bp.x + 2, bp.y - bw * 0.06);
+        ctx.lineTo(bp.x + bw * 0.4, bp.y - bw * 0.06);
+        ctx.closePath(); ctx.fill();
+        LS.drawLantern(ctx, bp.x - bw * 0.32, bp.y - bw * 0.3,
+          Math.max(2.5, 11 * bp.s), '#ffd166');
+      }
+    }
+
+    /* Festival lanterns floating over both banks. */
+    if ((segBase + i) % 2 === 0 && dz > 160) {
+      const side = (segBase + i) % 4 === 0 ? -1 : 1;
+      const lp = cam.project(side * (680 + rand() * 260),
+        262 + rand() * 90, dz + 130);
+      if (lp.y < cam.horizon - 8) {
+        LS.drawLantern(ctx, lp.x, lp.y + Math.sin(t * 1.7 + i) * 4,
+          Math.max(3, 17 * lp.s), roofs[(segBase + i) % roofs.length]);
+      }
+    }
+
+    /* Lantern posts lining the runway pier. */
+    [-172, 172].forEach(function (lat, k) {
+      const pp = cam.project(lat, LS.SEA_Y, dz);
+      const ph = 104 * pp.s;
+      if (ph < 5) return;
+      ctx.strokeStyle = '#3d2b1f';
+      ctx.lineWidth = Math.max(1.5, 6 * pp.s);
+      ctx.beginPath(); ctx.moveTo(pp.x, pp.y); ctx.lineTo(pp.x, pp.y - ph); ctx.stroke();
+      LS.drawLantern(ctx, pp.x, pp.y - ph - 8 * pp.s,
+        Math.max(3, 14 * pp.s), (segBase + i + k) % 2 ? '#ffd166' : '#ef476f');
+    });
+  }
+};
+
 /* The home runway: a lantern-lit strip on the harbour pier. */
 LS.drawRunway = function (ctx, x) {
   const y = LS.SEA_Y - 14;

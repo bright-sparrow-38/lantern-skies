@@ -154,49 +154,185 @@ LS.drawNarrative = function (ctx) {
   ctx.fillText(run.narrative, LS.W / 2, y + 31);
 };
 
+/* Altitude tape down the right edge: the three air bands as a strip,
+   with the aircraft's marker riding it, so altitude reads at a glance
+   even while the chase camera follows part-way. */
+LS.drawAltitudeTape = function (ctx, run) {
+  const x = 1218, w = 42, y0 = 172, y1 = 672;
+  const mapY = function (worldY) {
+    return y0 + (worldY - 128) / (LS.SEA_Y - 128) * (y1 - y0);
+  };
+  ctx.fillStyle = 'rgba(8,42,68,0.9)';
+  LS.roundRect(ctx, x - 6, y0 - 34, w + 12, y1 - y0 + 46, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,214,102,0.85)';
+  ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = '#9fd8ef';
+  ctx.font = '800 17px ' + LS.FONT;
+  ctx.textAlign = 'center';
+  ctx.fillText('ALT', x + w / 2, y0 - 12);
+  const bands = [
+    { name: 'CLOUD', top: 128, bottom: 252, colour: '#bde0fe' },
+    { name: 'LANTERN', top: 252, bottom: 512, colour: '#ffd166' },
+    { name: 'SEA', top: 512, bottom: LS.SEA_Y, colour: '#219ebc' }
+  ];
+  ctx.font = '800 15px ' + LS.FONT;
+  bands.forEach(function (band) {
+    const by = mapY(band.top), bh = mapY(band.bottom) - by;
+    ctx.fillStyle = band.colour;
+    ctx.fillRect(x, by, w, bh);
+    ctx.fillStyle = 'rgba(8,42,68,0.88)';
+    const labelW = ctx.measureText(band.name).width + 16;
+    LS.roundRect(ctx, x - labelW - 12, by + bh / 2 - 13, labelW, 26, 8); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(band.name, x - labelW / 2 - 12, by + bh / 2 + 5);
+  });
+  /* The marker: a needle and the altitude in feet beside it. */
+  const my = Math.max(y0, Math.min(y1, mapY(run.y)));
+  ctx.fillStyle = '#e63946';
+  ctx.beginPath();
+  ctx.moveTo(x - 4, my); ctx.lineTo(x - 22, my - 11); ctx.lineTo(x - 22, my + 11);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#e63946';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath(); ctx.moveTo(x, my); ctx.lineTo(x + w, my); ctx.stroke();
+  ctx.font = '900 19px ' + LS.FONT;
+  const altLabel = LS.altitudeFt(run) + ' ft';
+  const altW = ctx.measureText(altLabel).width + 20;
+  ctx.fillStyle = 'rgba(193,18,31,0.94)';
+  LS.roundRect(ctx, x - altW - 30, my - 16, altW, 32, 9); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(altLabel, x - altW / 2 - 30, my + 7);
+};
+
 LS.drawPlay = function (ctx) {
   const state = LS.state;
   const run = state.run;
-  LS.drawSky(ctx, state.course, run.worldX, state.t);
 
-  const runwayX = run.finishX - run.worldX + LS.PLANE_X;
-  if (runwayX > -620 && runwayX < LS.W + 80) LS.drawRunway(ctx, runwayX);
+  /* Bank and drift: the aircraft rolls with its climb and leans into a
+     gust, and the whole world answers through the projector. */
+  const gustLean = run.gust.phase === 'blowing' ? run.gust.dir * 34 : 0;
+  const sway = Math.sin(state.t * 1.1) * 7 + gustLean;
+  const cam = LS.makeChaseCam(run.y, sway);
+  LS.drawChaseWorld(ctx, state.course, run.worldX, state.t, cam);
 
   const next = LS.nextGate(run);
-  run.cans.forEach(function (can) {
-    const x = can.x - run.worldX + LS.PLANE_X;
-    if (x > -90 && x < LS.W + 90) LS.drawFuelCan(ctx, can, x, state.t);
+
+  /* Everything ahead, far to near, so nearer rings overlap farther ones
+     the way the pilot meets them. */
+  const ahead = [];
+  run.gates.forEach(function (gate) {
+    const dz = gate.x - run.worldX;
+    if (dz > -140 && dz < 3200) ahead.push({ kind: 'gate', dz: dz, item: gate });
   });
   run.obstacles.forEach(function (ob) {
-    const x = ob.x - run.worldX + LS.PLANE_X;
-    if (x > -130 && x < LS.W + 130) LS.drawObstacle(ctx, ob, x, state.t);
+    const dz = ob.x - run.worldX;
+    if (dz > -60 && dz < 2600) ahead.push({ kind: 'obstacle', dz: dz, item: ob });
   });
-  run.gates.forEach(function (gate) {
-    const x = gate.x - run.worldX + LS.PLANE_X;
-    if (x > -170 && x < LS.W + 170) {
-      LS.drawGate(ctx, gate, x, state.t, gate === next);
+  run.cans.forEach(function (can) {
+    const dz = can.x - run.worldX;
+    if (!can.taken && dz > -40 && dz < 2400) ahead.push({ kind: 'can', dz: dz, item: can });
+  });
+  const finishDz = run.finishX - run.worldX;
+  if (finishDz > -80 && finishDz < 3000) {
+    ahead.push({ kind: 'finish', dz: finishDz, item: null });
+  }
+  ahead.sort(function (a, b) { return b.dz - a.dz; });
+
+  ahead.forEach(function (entry) {
+    if (entry.kind === 'gate') {
+      const gate = entry.item;
+      const p = cam.project(0, gate.y, entry.dz);
+      LS.drawGateChase(ctx, gate, p, state.t, gate === next, entry.dz);
+    } else if (entry.kind === 'finish') {
+      /* Home runway banner across the pier, checkered strip under it. */
+      const left = cam.project(-172, LS.SEA_Y, entry.dz);
+      const right = cam.project(172, LS.SEA_Y, entry.dz);
+      const topY = left.y - 190 * left.s;
+      ctx.strokeStyle = '#3d2b1f';
+      ctx.lineWidth = Math.max(2, 8 * left.s);
+      ctx.beginPath(); ctx.moveTo(left.x, left.y); ctx.lineTo(left.x, topY); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(right.x, right.y); ctx.lineTo(right.x, topY); ctx.stroke();
+      ctx.fillStyle = 'rgba(8,42,68,0.94)';
+      const bw = right.x - left.x;
+      LS.roundRect(ctx, left.x, topY - 40 * left.s, bw, 46 * left.s, 10); ctx.fill();
+      ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#ffe66d';
+      ctx.font = '900 ' + Math.max(13, Math.round(30 * left.s)) + 'px ' + LS.FONT;
+      ctx.textAlign = 'center';
+      ctx.fillText('HOME RUNWAY', (left.x + right.x) / 2, topY - 8 * left.s);
+      for (let i = 0; i < 8; i++) {
+        const a = cam.project(-152 + i * 38, LS.SEA_Y, entry.dz);
+        const b = cam.project(-114 + i * 38, LS.SEA_Y, entry.dz);
+        const c = cam.project(-114 + i * 38, LS.SEA_Y, entry.dz + 110);
+        const d = cam.project(-152 + i * 38, LS.SEA_Y, entry.dz + 110);
+        ctx.fillStyle = i % 2 ? '#ffffff' : '#1d3557';
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+        ctx.closePath(); ctx.fill();
+      }
+    } else {
+      /* Hazards and oil cans keep their side-view art, scaled by the
+         projector and planted at their projected centre. */
+      const item = entry.item;
+      const p = cam.project(0, item.y, entry.dz);
+      /* Capped so a hazard about to pass the camera never swallows the
+         frame; it slides past the aircraft instead. */
+      const k = Math.min(entry.kind === 'can' ? 0.78 : 1.12, p.scale * 2.05);
+      if (k < 0.16) return;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.scale(k, k);
+      ctx.translate(-p.x, -item.y);
+      if (entry.kind === 'obstacle') LS.drawObstacle(ctx, item, p.x, state.t);
+      else LS.drawFuelCan(ctx, item, p.x, state.t, true);
+      ctx.restore();
     }
   });
 
   /* Dotted ideal line from the nose to the next ring. */
   if (next) {
-    const gx = next.x - run.worldX + LS.PLANE_X;
-    if (gx > LS.PLANE_X + 150 && gx < LS.W + 60) {
+    const dz = next.x - run.worldX;
+    if (dz > 90) {
+      const p = cam.project(0, next.y, dz);
       ctx.save();
       ctx.strokeStyle = 'rgba(255,230,109,0.85)';
       ctx.lineWidth = 4;
       ctx.setLineDash([4, 16]);
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(LS.PLANE_X + 140, run.y);
-      ctx.quadraticCurveTo((LS.PLANE_X + gx) / 2, (run.y + next.y) / 2 - 26, gx - next.r - 8, next.y);
+      ctx.moveTo(cam.px, cam.py - 118);
+      ctx.quadraticCurveTo((cam.px + p.x) / 2, (cam.py - 118 + p.y) / 2 - 22, p.x, p.y);
       ctx.stroke();
       ctx.restore();
     }
   }
 
-  LS.drawPlane(ctx, state.plane, LS.PLANE_X, run.y, run.pitch, 1.06, state.t, run.invuln > 0);
+  /* Speed streaks at the frame edges when the throttle is open. */
+  if (run.throttle > 0.68) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,' + (0.16 + run.throttle * 0.22) + ')';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2 + 0.31;
+      const r1 = 430 + ((state.t * 900 + i * 173) % 190);
+      const cx = 640 + Math.cos(a) * r1;
+      const cy = 420 + Math.sin(a) * r1 * 0.62;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a) * 74, cy + Math.sin(a) * 46);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const roll = Math.max(-0.17, Math.min(0.17, -run.vy * 0.00042))
+    + (run.gust.phase === 'blowing' ? run.gust.dir * 0.09 : 0);
+  LS.drawPlaneChase(ctx, state.plane, cam.px, cam.py, roll, 0.84,
+    state.t, run.invuln > 0);
   LS.drawHud(ctx);
+  LS.drawAltitudeTape(ctx, run);
   LS.drawGustBanner(ctx);
   LS.drawNarrative(ctx);
   LS.contentBand(ctx);
@@ -205,12 +341,15 @@ LS.drawPlay = function (ctx) {
 LS.drawTitle = function (ctx) {
   const state = LS.state;
   const course = LS.COURSES[0];
-  LS.drawSky(ctx, course, state.t * 46, state.t, false);
+  /* The title flies the same chase view as the game: harbour and runway
+     pier flowing past, target ring ahead, aircraft large in frame. */
+  const cam = LS.makeChaseCam(392, 0);
+  LS.drawChaseWorld(ctx, course, state.t * 46, state.t, cam);
   const plane = LS.PLANES[state.progress.planeIndex] || LS.PLANES[0];
-  LS.drawPlane(ctx, plane, 918, 300 + Math.sin(state.t * 1.3) * 10,
-    Math.sin(state.t * 1.3) * 0.05, 1.22, state.t, false);
-  const gate = { n: 7, y: 300, r: 80, state: 'open' };
-  LS.drawGate(ctx, gate, 1168, state.t, true);
+  const gate = { n: 7, y: 300, r: 84, state: 'open' };
+  LS.drawGateChase(ctx, gate, { x: 958, y: 298, scale: 0.47 }, state.t, true, 0);
+  LS.drawPlaneChase(ctx, plane, 958, 472 + Math.sin(state.t * 1.3) * 9,
+    Math.sin(state.t * 1.3) * 0.05, 0.72, state.t, false);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = 'rgba(8,42,68,0.9)';

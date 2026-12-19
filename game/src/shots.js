@@ -65,7 +65,7 @@ LS.stageShot = function (name) {
       guard++;
     }
     LS.scheduleGust(LS.state.run, 1);
-    LS.autopilot(0.55, LS.aimAtNextGate);
+    LS.autopilot(0.38, LS.aimAtNextGate);
     LS.state.run.throttle = Math.max(LS.state.run.throttle, 0.62);
   } else if (name === 'clear') {
     LS.startCourse(0);

@@ -44,6 +44,28 @@ LS.aimAtNextGate = function (run) {
   return 430;
 };
 
+/* Fly the real simulation until the given number of gates is behind the
+   aircraft, threaded or missed, exactly as the cover staging does. */
+LS.flyToGateCount = function (count) {
+  let guard = 0;
+  while (LS.state.screen === 'play' && guard < 60 * 240) {
+    const run = LS.state.run;
+    if (run.threaded + run.missed >= count) break;
+    LS.autopilot(1 / 60, LS.aimAtNextGate);
+    guard++;
+  }
+};
+
+/* The narrative line names the course being flown, with the gate and
+   combo read back from the run the autopilot actually flew. */
+LS.nameCourseInNarrative = function (tail) {
+  const run = LS.state.run;
+  const flown = run.threaded + run.missed;
+  LS.say(LS.state.course.name + ' \u2014 '
+    + (run.cleanStreak > 0 ? 'clean through Gate ' : 'through Gate ')
+    + flown + ', combo \u00d7' + Math.max(1, run.combo) + '. ' + tail);
+};
+
 LS.stageShot = function (name) {
   LS.state.shotName = name;
   LS.seedShotProgress();
@@ -67,6 +89,32 @@ LS.stageShot = function (name) {
     LS.scheduleGust(LS.state.run, 1);
     LS.autopilot(0.38, LS.aimAtNextGate);
     LS.state.run.throttle = Math.max(LS.state.run.throttle, 0.62);
+  } else if (name === 'market') {
+    /* Night Market at dusk in the Night-Market Albatross (unlocked by the
+       seeded combo peak): seven gates banked, a kite crowding the sky
+       above the Gate 8 line and an oil can waiting on it. */
+    LS.state.progress.planeIndex = 3;
+    LS.startCourse(1);
+    LS.flyToGateCount(7);
+    LS.autopilot(0.25, LS.aimAtNextGate);
+    LS.state.run.throttle = 0.78;
+    LS.nameCourseInNarrative('The market kites want this sky.');
+  } else if (name === 'ridge') {
+    /* Storm Ridge in the Golden Phoenix (the seeded S grade unlocks her):
+       three clean gates at altitude, a kite sitting on the Gate 4 line,
+       and the ridge updraught announced — so the autopilot dives early,
+       under the kite, exactly as the banner advises. */
+    LS.state.progress.bestGrade = 'S';
+    LS.state.progress.planeIndex = 5;
+    LS.startCourse(2);
+    LS.flyToGateCount(3);
+    LS.scheduleGust(LS.state.run, -1);
+    LS.autopilot(0.45, function (run) {
+      const gate = LS.nextGate(run);
+      return gate ? gate.y + 110 : 430;
+    });
+    LS.state.run.throttle = 0.72;
+    LS.nameCourseInNarrative('Ridge wind does not knock.');
   } else if (name === 'clear') {
     LS.startCourse(0);
     let guard = 0;

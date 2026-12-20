@@ -67,11 +67,14 @@ Or open `game/index.html` directly in Chrome.
 
 ## Screenshots
 
-`screenshots/1-play.jpg` (cover: Gate 7 threaded at combo ×4, gust warning
-live, Gate 8 ahead), `2-title.jpg`, `3-hangar.jpg`, `4-clear.jpg` — all real
-renders of the game's own code at 1280×800, staged by flying the simulation
-with an autopilot on the same one-button input a human uses (`?shot=play`
-and friends).
+`screenshots/1-play.jpg` (cover: Harbour Dawn, Gate 7 threaded at combo ×4,
+gust warning live, Gate 8 ahead), `2-title.jpg` (Night Market at dusk in
+the Albatross, seven gates banked, kite over the Gate 8 line),
+`3-hangar.jpg` (the six aircraft), `4-clear.jpg` (Storm Ridge in the
+Golden Phoenix, kite on the
+Gate 4 line, updraught warning live) — all real renders of the game's own
+code at 1280×800, staged by flying the simulation with an autopilot on the
+same one-button input a human uses (`?shot=play` and friends).
 
 ## License
 
